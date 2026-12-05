@@ -1,0 +1,48 @@
+@import "tailwindcss";
+
+@theme {
+  --font-serif: "Playfair Display", Georgia, serif;
+  --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    scroll-behavior: smooth;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: var(--font-serif);
+  }
+
+  img {
+    image-rendering: -webkit-optimize-contrast;
+  }
+}
+
+.bg-bright-canvas {
+  background-color: #fffdf6;
+  background-image:
+    radial-gradient(at 8% 6%, rgba(253, 224, 71, 0.34) 0px, transparent 42%),
+    radial-gradient(at 92% 10%, rgba(110, 231, 183, 0.28) 0px, transparent 40%),
+    radial-gradient(at 82% 48%, rgba(125, 211, 252, 0.24) 0px, transparent 44%),
+    radial-gradient(at 14% 62%, rgba(253, 186, 116, 0.24) 0px, transparent 44%),
+    radial-gradient(at 52% 92%, rgba(253, 164, 175, 0.20) 0px, transparent 48%),
+    linear-gradient(180deg, #fffef9 0%, #fef9eb 50%, #f4fbf8 100%);
+  background-attachment: fixed;
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+  body,
+  .bg-bright-canvas {
+    background: #ffffff !important;
+    background-image: none !important;
+  }
+}

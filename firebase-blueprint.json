@@ -1,0 +1,423 @@
+{
+  "entities": {
+    "VisitAttachment": {
+      "title": "VisitAttachment",
+      "description": "Metadata dan pratinjau ringkas berkas surat pengantar kunjungan.",
+      "type": "object",
+      "properties": {
+        "fileName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "fileSize": {
+          "type": "integer"
+        },
+        "mimeType": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 100
+        },
+        "dataUrl": {
+          "type": "string",
+          "maxLength": 500000
+        },
+        "omittedReason": {
+          "type": "string",
+          "maxLength": 200
+        }
+      },
+      "required": ["fileName", "fileSize", "mimeType"]
+    },
+    "VisitDriveArchive": {
+      "title": "VisitDriveArchive",
+      "description": "Tautan folder dan berkas arsip Google Drive milik Admin Sekretariat.",
+      "type": "object",
+      "properties": {
+        "folderId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "folderName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "folderPath": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "folderUrl": {
+          "type": "string",
+          "minLength": 25,
+          "maxLength": 500,
+          "pattern": "^https://drive\\.google\\.com/.+$"
+        },
+        "summaryFileId": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "summaryFileUrl": {
+          "type": "string",
+          "maxLength": 500,
+          "pattern": "^https://.+$"
+        },
+        "attachmentFileId": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "attachmentFileName": {
+          "type": "string",
+          "maxLength": 255
+        },
+        "attachmentFileUrl": {
+          "type": "string",
+          "maxLength": 500,
+          "pattern": "^https://.+$"
+        },
+        "archivedAt": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "archivedByEmail": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160
+        }
+      },
+      "required": ["folderId", "folderName", "folderPath", "folderUrl", "archivedAt"]
+    },
+    "Visit": {
+      "title": "Visit",
+      "description": "Data permohonan buku tamu dan verifikasi kunjungan resmi ke DPRD Kabupaten Jembrana.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "registrationNumber": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 32,
+          "pattern": "^BT-JMB-\\d{4}-\\d{4,}$"
+        },
+        "authorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorEmail": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160
+        },
+        "jenisKunjungan": {
+          "type": "string",
+          "maxLength": 64,
+          "enum": [
+            "Kunjungan Kerja / Studi Banding",
+            "Konsultasi & Koordinasi",
+            "Kunjungan Edukasi / Sekolah",
+            "Audiensi / Aspirasi Masyarakat",
+            "Tamu Kedinasan / Umum"
+          ]
+        },
+        "tanggalKunjungan": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "jamKunjungan": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 5,
+          "pattern": "^\\d{2}:\\d{2}$"
+        },
+        "unitTujuan": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "anggotaDitujuId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "anggotaDitujuNama": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "instansi": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 200
+        },
+        "alamatInstansi": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "penanggungJawab": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 150
+        },
+        "jabatanPenanggungJawab": {
+          "type": "string",
+          "maxLength": 150
+        },
+        "noHp": {
+          "type": "string",
+          "minLength": 9,
+          "maxLength": 20,
+          "pattern": "^0\\d{8,14}$"
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "jumlahPeserta": {
+          "type": "integer"
+        },
+        "daftarPeserta": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "perihal": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 2000
+        },
+        "lampiran": {
+          "type": "object",
+          "$ref": "#/entities/VisitAttachment"
+        },
+        "driveArchive": {
+          "type": "object",
+          "$ref": "#/entities/VisitDriveArchive"
+        },
+        "pendingDriveSync": {
+          "type": "boolean"
+        },
+        "status": {
+          "type": "string",
+          "maxLength": 32,
+          "enum": [
+            "Menunggu Verifikasi",
+            "Disetujui",
+            "Sedang Berkunjung",
+            "Selesai",
+            "Ditolak"
+          ]
+        },
+        "ruangan": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "catatanSekretariat": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "petugasVerifikasi": {
+          "type": "string",
+          "maxLength": 150
+        },
+        "createdAtIso": {
+          "type": "string",
+          "minLength": 20,
+          "maxLength": 40
+        },
+        "verifiedAtIso": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "checkInAtIso": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "checkOutAtIso": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "registrationNumber",
+        "authorUid",
+        "authorEmail",
+        "jenisKunjungan",
+        "tanggalKunjungan",
+        "jamKunjungan",
+        "unitTujuan",
+        "instansi",
+        "alamatInstansi",
+        "penanggungJawab",
+        "jabatanPenanggungJawab",
+        "noHp",
+        "email",
+        "jumlahPeserta",
+        "daftarPeserta",
+        "perihal",
+        "status",
+        "createdAtIso",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Daftar UID Admin yang memiliki hak penuh mengelola sistem dan arsip Drive.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 150
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "createdBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        }
+      },
+      "required": ["uid", "email", "displayName", "createdAt", "createdBy"]
+    },
+    "EmailRoleGrant": {
+      "title": "EmailRoleGrant",
+      "description": "Otorisasi email akun Google untuk peran Admin atau Pemegang Akses Sekretariat.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 5,
+          "maxLength": 160,
+          "pattern": "^[a-zA-Z0-9._%+\\-]+@[a-zA-Z0-9.\\-]+\\.[a-zA-Z]{2,}$"
+        },
+        "role": {
+          "type": "string",
+          "maxLength": 32,
+          "enum": ["admin", "pemegang_akses"]
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 150
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        }
+      },
+      "required": ["email", "role", "label", "createdAt", "updatedAt", "updatedBy"]
+    },
+    "AccessPinConfig": {
+      "title": "AccessPinConfig",
+      "description": "Konfigurasi hash PIN/Password Admin dan Pemegang Akses yang tersinkron di Firestore.",
+      "type": "object",
+      "properties": {
+        "adminPinHash": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "accessHolderPinHash": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "pinLockEnabled": {
+          "type": "boolean"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        }
+      },
+      "required": ["pinLockEnabled", "updatedAt", "updatedBy"]
+    },
+    "VisitCounter": {
+      "title": "VisitCounter",
+      "description": "Penghitung atomik nomor urut registrasi kunjungan tahunan.",
+      "type": "object",
+      "properties": {
+        "count": {
+          "type": "integer"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["count", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/visits/{visitId}": {
+      "schema": { "$ref": "#/entities/Visit" },
+      "description": "Rekam permohonan kunjungan tamu DPRD Kabupaten Jembrana."
+    },
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Daftar UID Admin terverifikasi."
+    },
+    "/admins_by_email/{emailId}": {
+      "schema": { "$ref": "#/entities/EmailRoleGrant" },
+      "description": "Daftar email Google berizin Admin (dikelola oleh Admin)."
+    },
+    "/staff_by_email/{emailId}": {
+      "schema": { "$ref": "#/entities/EmailRoleGrant" },
+      "description": "Daftar email Google berizin Pemegang Akses Pos Jaga/Verifikasi."
+    },
+    "/app_config/{configId}": {
+      "schema": { "$ref": "#/entities/AccessPinConfig" },
+      "description": "Pengaturan keamanan PIN/Password panel Sekretariat (dokumen access_pins)."
+    },
+    "/counters/{counterId}": {
+      "schema": { "$ref": "#/entities/VisitCounter" },
+      "description": "Penghitung nomor urut registrasi tahunan."
+    }
+  }
+}

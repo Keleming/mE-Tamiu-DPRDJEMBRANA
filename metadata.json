@@ -1,0 +1,8 @@
+{
+  "name": "mE-TAMIU ke DPRD Kabupaten Jembrana",
+  "description": "Sistem Informasi Buku Tamu dan Layanan Kunjungan Digital DPRD Kabupaten Jembrana Periode 2024–2029.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
