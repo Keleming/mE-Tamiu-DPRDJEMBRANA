@@ -1,4 +1,3 @@
-import type { User } from 'firebase/auth';
 import {
   ArrowRight,
   Bell,
@@ -13,7 +12,7 @@ import {
   Search,
   X,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { GuestRegistrationForm } from './components/GuestRegistrationForm';
 import { LogoDPRD } from './components/LogoDPRD';
 import { MembersDirectoryView } from './components/MembersDirectoryView';
@@ -27,25 +26,21 @@ import {
 } from './data/dprdJembrana';
 import type { AccessRole } from './utils/authRules';
 import {
-  getAccessPinConfig,
-  resolveStaffAccess,
-  subscribeStaffVisits,
-  type AccessPinConfigRecord,
-} from './utils/firestoreService';
-import { subscribeFirebaseUser } from './utils/googleDriveAuth';
-import {
   getDesktopNotificationPermission,
   playNotificationChime,
   requestDesktopNotificationPermission,
   showDesktopNotification,
+  subscribeVisitEvents,
+  type VisitStreamEvent,
 } from './utils/notificationHelpers';
-import {
-  computeVisitStats,
-  type VisitRecord,
-  type VisitStats,
-} from './utils/visitRules';
+import type { VisitRecord, VisitStats } from './utils/visitRules';
 
 type ActiveTab = 'beranda' | 'cek-status' | 'anggota' | 'sekretariat';
+
+export interface StaffAuthSession {
+  token: string;
+  role: AccessRole;
+}
 
 const HERO_IMAGE = '/assets/aistudio/Gemini_Generated_Image_kwteazkwteazkwte_ebec3029.jpeg';
 const RECEPTION_IMAGE = '/assets/aistudio/Gemini_Generated_Image_clev57clev57clev_a9839338.jpeg';
@@ -74,17 +69,6 @@ const SERVICE_STEPS = [
   },
 ];
 
-const EMPTY_STATS: VisitStats = {
-  total: 0,
-  pending: 0,
-  approved: 0,
-  checkedIn: 0,
-  completed: 0,
-  rejected: 0,
-  todayCount: 0,
-  totalParticipants: 0,
-};
-
 export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('beranda');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -98,136 +82,39 @@ export default function App() {
   const [plenaryImgFailed, setPlenaryImgFailed] = useState(false);
   const [receptionImgFailed, setReceptionImgFailed] = useState(false);
 
-  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
-  const [authReady, setAuthReady] = useState(false);
-  const [staffRole, setStaffRole] = useState<AccessRole | null>(null);
-  const [resolvingRole, setResolvingRole] = useState(false);
-  const [pinConfig, setPinConfig] = useState<AccessPinConfigRecord | null>(null);
-  const [pinUnlocked, setPinUnlocked] = useState(true);
-
-  const [staffVisits, setStaffVisits] = useState<VisitRecord[]>([]);
-  const [staffVisitsLoading, setStaffVisitsLoading] = useState(false);
+  const [staffAuth, setStaffAuth] = useState<StaffAuthSession | null>(null);
+  const [sessionNotice, setSessionNotice] = useState('');
+  const [pendingCount, setPendingCount] = useState(0);
   const [unreadNotifications, setUnreadNotifications] = useState<VisitRecord[]>([]);
+  const [latestStreamEvent, setLatestStreamEvent] = useState<VisitStreamEvent | null>(null);
   const [soundEnabled, setSoundEnabled] = useState<boolean>(true);
   const [desktopPermission, setDesktopPermission] = useState<NotificationPermission | 'unsupported'>(
     () => getDesktopNotificationPermission()
   );
   const soundEnabledRef = useRef(soundEnabled);
   soundEnabledRef.current = soundEnabled;
-  const initialSnapshotDoneRef = useRef(false);
-  const seenVisitIdsRef = useRef<Set<string>>(new Set());
 
   const pimpinanDewan = DPRD_JEMBRANA_MEMBERS.filter((m) => m.isPimpinan);
 
-  const staffStats = useMemo(() => {
-    if (!staffRole) return EMPTY_STATS;
-    const todayStr = new Date().toISOString().slice(0, 10);
-    return computeVisitStats(staffVisits, todayStr);
-  }, [staffRole, staffVisits]);
-
-  const refreshPinConfig = useCallback(async (role: AccessRole | null) => {
-    if (!role) {
-      setPinConfig(null);
-      setPinUnlocked(true);
-      return;
-    }
-    try {
-      const cfg = await getAccessPinConfig();
-      setPinConfig(cfg);
-      const hasRolePin =
-        role === 'admin' ? Boolean(cfg?.adminPinHash) : Boolean(cfg?.accessHolderPinHash);
-      if (cfg?.pinLockEnabled && hasRolePin) {
-        setPinUnlocked(false);
-      } else {
-        setPinUnlocked(true);
-      }
-    } catch {
-      setPinConfig(null);
-      setPinUnlocked(true);
-    }
-  }, []);
-
   useEffect(() => {
-    const unsubscribe = subscribeFirebaseUser((user) => {
-      setFirebaseUser(user);
-      setAuthReady(true);
-    });
-    return unsubscribe;
-  }, []);
-
-  useEffect(() => {
-    if (!authReady) return;
-    if (!firebaseUser) {
-      setStaffRole(null);
-      setPinConfig(null);
-      setPinUnlocked(true);
-      setStaffVisits([]);
-      setUnreadNotifications([]);
-      initialSnapshotDoneRef.current = false;
-      seenVisitIdsRef.current.clear();
+    if (!staffAuth?.token) {
       return;
     }
 
-    let cancelled = false;
-    setResolvingRole(true);
-
-    resolveStaffAccess(firebaseUser)
-      .then(async (role) => {
-        if (cancelled) return;
-        setStaffRole(role);
-        await refreshPinConfig(role);
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setStaffRole(null);
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setResolvingRole(false);
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [authReady, firebaseUser, refreshPinConfig]);
-
-  useEffect(() => {
-    if (!authReady || !firebaseUser || !staffRole) {
-      return;
-    }
-
-    setStaffVisitsLoading(true);
-    initialSnapshotDoneRef.current = false;
-    seenVisitIdsRef.current.clear();
-
-    const unsubscribe = subscribeStaffVisits(
-      (list) => {
-        setStaffVisits(list);
-        setStaffVisitsLoading(false);
-
-        if (!initialSnapshotDoneRef.current) {
-          initialSnapshotDoneRef.current = true;
-          for (const v of list) {
-            seenVisitIdsRef.current.add(v.id);
-          }
-          return;
+    const unsubscribe = subscribeVisitEvents(staffAuth.token, {
+      onEvent: (event) => {
+        setLatestStreamEvent(event);
+        if (event.stats) {
+          setPendingCount(event.stats.pending);
         }
 
-        const newlyArrived = list.filter(
-          (v) => !seenVisitIdsRef.current.has(v.id) && v.status === 'Menunggu Verifikasi'
-        );
-        for (const v of list) {
-          seenVisitIdsRef.current.add(v.id);
-        }
-
-        if (newlyArrived.length > 0) {
-          const newest = newlyArrived[0];
+        if (event.type === 'visit:created' && event.visit) {
+          const newVisit = event.visit;
           setUnreadNotifications((prev) => {
-            const existingIds = new Set(prev.map((item) => item.id));
-            const merged = [
-              ...newlyArrived.filter((item) => !existingIds.has(item.id)),
-              ...prev,
-            ];
+            if (prev.some((v) => v.id === newVisit.id)) {
+              return prev;
+            }
+            const merged = [newVisit, ...prev];
             if (soundEnabledRef.current) {
               playNotificationChime();
             }
@@ -237,29 +124,32 @@ export default function App() {
                 : 'Permohonan Kunjungan Baru Masuk';
             const body =
               merged.length > 1
-                ? `Terbaru: ${newest.instansi} (${newest.registrationNumber}) · Total ${merged.length} belum ditinjau.`
-                : `${newest.instansi} · ${newest.penanggungJawab} (${newest.tanggalKunjungan} ${newest.jamKunjungan} WITA)`;
+                ? `Terbaru: ${newVisit.instansi} (${newVisit.registrationNumber}) · Total ${merged.length} belum ditinjau.`
+                : `${newVisit.instansi} · ${newVisit.penanggungJawab} (${newVisit.tanggalKunjungan} ${newVisit.jamKunjungan} WITA)`;
             showDesktopNotification(title, body);
             return merged;
           });
+        } else if (event.type === 'visit:updated' && event.visit) {
+          const updated = event.visit;
+          if (updated.status !== 'Menunggu Verifikasi') {
+            setUnreadNotifications((prev) => prev.filter((v) => v.id !== updated.id));
+          }
         }
-
-        const stillPendingIds = new Set(
-          list.filter((v) => v.status === 'Menunggu Verifikasi').map((v) => v.id)
-        );
-        setUnreadNotifications((prev) => prev.filter((v) => stillPendingIds.has(v.id)));
       },
-      () => {
-        setStaffVisitsLoading(false);
-      }
-    );
+      onUnauthorized: () => {
+        setStaffAuth(null);
+        setUnreadNotifications([]);
+        setPendingCount(0);
+        setSessionNotice('Sesi Anda telah berakhir. Silakan masukkan kembali PIN akses.');
+      },
+    });
 
     return unsubscribe;
-  }, [authReady, firebaseUser, staffRole]);
+  }, [staffAuth?.token]);
 
   useEffect(() => {
     const baseTitle = 'mE-Tamiu ke DPRD Kabupaten Jembrana · Periode 2024–2029';
-    if (staffRole && unreadNotifications.length > 0) {
+    if (staffAuth && unreadNotifications.length > 0) {
       document.title = `(${unreadNotifications.length} Baru) ${baseTitle}`;
     } else {
       document.title = baseTitle;
@@ -267,7 +157,7 @@ export default function App() {
     return () => {
       document.title = baseTitle;
     };
-  }, [staffRole, unreadNotifications.length]);
+  }, [staffAuth, unreadNotifications.length]);
 
   const handleToggleDesktopPermission = useCallback(async () => {
     const result = await requestDesktopNotificationPermission();
@@ -287,6 +177,17 @@ export default function App() {
 
   const handleDismissOneNotification = useCallback((visitId: string) => {
     setUnreadNotifications((prev) => prev.filter((v) => v.id !== visitId));
+  }, []);
+
+  const handleStatsLoaded = useCallback((stats: VisitStats) => {
+    setPendingCount(stats.pending);
+  }, []);
+
+  const handleLockStaff = useCallback(() => {
+    setStaffAuth(null);
+    setUnreadNotifications([]);
+    setPendingCount(0);
+    setSessionNotice('');
   }, []);
 
   useEffect(() => {
@@ -329,10 +230,10 @@ export default function App() {
     navigateToTab('cek-status');
   };
 
-  const activeBadgeCount = staffRole
+  const activeBadgeCount = staffAuth
     ? unreadNotifications.length > 0
       ? unreadNotifications.length
-      : staffStats.pending
+      : pendingCount
     : 0;
 
   return (
@@ -499,7 +400,7 @@ export default function App() {
         )}
       </header>
 
-      {staffRole && unreadNotifications.length > 0 && activeTab !== 'sekretariat' && (
+      {staffAuth && unreadNotifications.length > 0 && activeTab !== 'sekretariat' && (
         <div
           role="status"
           className="no-print border-b border-rose-200 bg-rose-50/95 px-4 py-2.5 text-xs text-rose-950"
@@ -859,26 +760,13 @@ export default function App() {
         {activeTab === 'sekretariat' && (
           <SecretariatPanelView
             onOpenPass={(visit) => setPassModalVisit(visit)}
-            firebaseUser={firebaseUser}
-            authReady={authReady}
-            staffRole={staffRole}
-            resolvingRole={resolvingRole}
-            visits={staffVisits}
-            stats={staffStats}
-            loading={staffVisitsLoading}
-            pinConfig={pinConfig}
-            pinUnlocked={pinUnlocked}
-            onPinUnlocked={() => setPinUnlocked(true)}
-            onLockPin={() => {
-              const hasRolePin =
-                staffRole === 'admin'
-                  ? Boolean(pinConfig?.adminPinHash)
-                  : Boolean(pinConfig?.accessHolderPinHash);
-              if (pinConfig?.pinLockEnabled && hasRolePin) {
-                setPinUnlocked(false);
-              }
+            staffAuth={staffAuth}
+            onAuthenticated={(session) => {
+              setStaffAuth(session);
+              setSessionNotice('');
             }}
-            onRefreshPinConfig={() => refreshPinConfig(staffRole)}
+            onLock={handleLockStaff}
+            sessionNotice={sessionNotice}
             unreadNotifications={unreadNotifications}
             onMarkNotificationsRead={handleMarkNotificationsRead}
             onDismissOneNotification={handleDismissOneNotification}
@@ -886,6 +774,8 @@ export default function App() {
             onToggleSound={() => setSoundEnabled((prev) => !prev)}
             desktopPermission={desktopPermission}
             onRequestDesktopPermission={handleToggleDesktopPermission}
+            latestStreamEvent={latestStreamEvent}
+            onStatsLoaded={handleStatsLoaded}
           />
         )}
       </main>

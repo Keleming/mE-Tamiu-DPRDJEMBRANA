@@ -1,23 +1,23 @@
+import { initializeApp } from 'firebase/app';
 import {
+  getAuth,
   GoogleAuthProvider,
   onAuthStateChanged,
   signInWithPopup,
   type User,
 } from 'firebase/auth';
-import { auth } from './firebaseClient';
+import firebaseConfig from '../../firebase-applet-config.json';
 
 export const DRIVE_SCOPES = ['https://www.googleapis.com/auth/drive.file'] as const;
 
-const basicProvider = new GoogleAuthProvider();
-basicProvider.setCustomParameters({
-  prompt: 'select_account',
-});
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
 
-const driveProvider = new GoogleAuthProvider();
+const provider = new GoogleAuthProvider();
 for (const scope of DRIVE_SCOPES) {
-  driveProvider.addScope(scope);
+  provider.addScope(scope);
 }
-driveProvider.setCustomParameters({
+provider.setCustomParameters({
   prompt: 'select_account',
 });
 
@@ -40,26 +40,10 @@ export const initAuth = (
   });
 };
 
-export const subscribeFirebaseUser = (
-  callback: (user: User | null) => void
-): (() => void) => {
-  return onAuthStateChanged(auth, callback);
-};
-
-export const googleSignInBasic = async (): Promise<User> => {
-  try {
-    isSigningIn = true;
-    const result = await signInWithPopup(auth, basicProvider);
-    return result.user;
-  } finally {
-    isSigningIn = false;
-  }
-};
-
 export const googleSignIn = async (): Promise<{ user: User; accessToken: string }> => {
   try {
     isSigningIn = true;
-    const result = await signInWithPopup(auth, driveProvider);
+    const result = await signInWithPopup(auth, provider);
     const credential = GoogleAuthProvider.credentialFromResult(result);
     if (!credential?.accessToken) {
       throw new Error('Gagal memperoleh token akses Google Drive.');

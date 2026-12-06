@@ -1,10 +1,8 @@
-import type { User } from 'firebase/auth';
 import {
   Check,
   CheckCircle2,
   Copy,
   FileUp,
-  LogOut,
   Search,
   Trash2,
 } from 'lucide-react';
@@ -16,12 +14,6 @@ import {
   SEKRETARIAT_DPRD_OPTIONS,
   type DPRDMember,
 } from '../data/dprdJembrana';
-import { createVisitInFirestore } from '../utils/firestoreService';
-import {
-  googleSignInBasic,
-  logoutGoogleDrive,
-  subscribeFirebaseUser,
-} from '../utils/googleDriveAuth';
 import {
   VISIT_PURPOSE_OPTIONS,
   validateAttachmentFile,
@@ -31,7 +23,6 @@ import {
   type VisitRecord,
   type VisitSubmissionInput,
 } from '../utils/visitRules';
-import { GoogleSignInButton } from './GoogleSignInButton';
 
 interface GuestRegistrationFormProps {
   preselectedMember: DPRDMember | null;
@@ -52,9 +43,6 @@ export function GuestRegistrationForm({
   onSubmitted,
   onGoToTrack,
 }: GuestRegistrationFormProps) {
-  const [currentUser, setCurrentUser] = useState<User | null>(null);
-  const [signingIn, setSigningIn] = useState(false);
-
   const [jenisKunjungan, setJenisKunjungan] = useState<VisitPurpose>(
     'Kunjungan Kerja / Studi Banding'
   );
@@ -83,19 +71,6 @@ export function GuestRegistrationForm({
   const [copied, setCopied] = useState<boolean>(false);
 
   useEffect(() => {
-    const unsubscribe = subscribeFirebaseUser((user) => {
-      setCurrentUser(user);
-      if (user?.email && !email) {
-        setEmail(user.email);
-      }
-      if (user?.displayName && !penanggungJawab) {
-        setPenanggungJawab(user.displayName);
-      }
-    });
-    return unsubscribe;
-  }, [email, penanggungJawab]);
-
-  useEffect(() => {
     if (preselectedMember) {
       setUnitTujuan(BAGIAN_DITUJU_OPTIONS[0]);
       setInginBertemu(preselectedMember.id);
@@ -105,19 +80,6 @@ export function GuestRegistrationForm({
   const selectedMember = DPRD_JEMBRANA_MEMBERS.find(
     (m) => m.id === inginBertemu
   );
-
-  const handleGoogleSignIn = async () => {
-    setSubmitError('');
-    setSigningIn(true);
-    try {
-      const user = await googleSignInBasic();
-      setCurrentUser(user);
-    } catch {
-      setSubmitError('Gagal masuk dengan akun Google. Pastikan pop-up diizinkan pada browser Anda.');
-    } finally {
-      setSigningIn(false);
-    }
-  };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -184,21 +146,22 @@ export function GuestRegistrationForm({
     setIsSubmitting(true);
 
     try {
-      let activeUser = currentUser;
-      if (!activeUser) {
-        activeUser = await googleSignInBasic();
-        setCurrentUser(activeUser);
+      const response = await fetch('/api/visits', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await response.json();
+      if (!response.ok) {
+        if (data.errors) setErrors(data.errors);
+        setSubmitError(data.error || 'Gagal mengirim permohonan kunjungan.');
+        return;
       }
 
-      const savedVisit = await createVisitInFirestore(payload, activeUser);
-      setCreatedVisit(savedVisit);
-      onSubmitted(savedVisit);
-    } catch (err) {
-      const msg =
-        err instanceof Error && err.message
-          ? err.message
-          : 'Gagal mengirim permohonan kunjungan ke database.';
-      setSubmitError(msg.startsWith('{') ? 'Gagal menyimpan permohonan. Silakan masuk ulang dengan Google dan coba lagi.' : msg);
+      setCreatedVisit(data.visit);
+      onSubmitted(data.visit);
+    } catch {
+      setSubmitError('Terjadi kendala jaringan saat menghubungi server Sekretariat.');
     } finally {
       setIsSubmitting(false);
     }
@@ -210,10 +173,10 @@ export function GuestRegistrationForm({
     setInginBertemu('');
     setInstansi('');
     setAlamatInstansi('');
-    setPenanggungJawab(currentUser?.displayName || '');
+    setPenanggungJawab('');
     setJabatanPenanggungJawab('');
     setNoHp('');
-    setEmail(currentUser?.email || '');
+    setEmail('');
     setJumlahPeserta(1);
     setDaftarPeserta('');
     setPerihal('');
@@ -315,43 +278,16 @@ export function GuestRegistrationForm({
       className="rounded-xl border border-stone-200 bg-white p-6 sm:p-8"
       data-testid="guest-registration-form"
     >
-      <div className="flex flex-col justify-between gap-4 border-b border-stone-200 pb-5 sm:flex-row sm:items-center">
-        <div>
-          <p className="text-xs font-semibold tracking-wider text-rose-900 uppercase">
-            Formulir Elektronik mE-Tamiu
-          </p>
-          <h3 className="mt-1 font-serif text-2xl font-semibold text-stone-900">
-            Pengajuan Jadwal Kunjungan DPRD
-          </h3>
-          <p className="mt-1.5 text-sm text-stone-600">
-            Lengkapi identitas pemohon, tujuan kunjungan, dan surat pengantar (jika ada) untuk diproses oleh Sekretariat DPRD Kabupaten Jembrana.
-          </p>
-        </div>
-
-        <div className="shrink-0">
-          {currentUser ? (
-            <div className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-xs text-emerald-950">
-              <div className="text-right">
-                <p className="font-semibold">Terhubung Akun Google</p>
-                <p className="font-mono text-[11px] text-emerald-800">{currentUser.email}</p>
-              </div>
-              <button
-                type="button"
-                onClick={() => logoutGoogleDrive()}
-                title="Ganti atau keluar akun Google"
-                className="rounded-md border border-emerald-300 bg-white p-1.5 text-emerald-900 hover:bg-emerald-100"
-              >
-                <LogOut className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          ) : (
-            <GoogleSignInButton
-              onClick={handleGoogleSignIn}
-              disabled={signingIn}
-              label={signingIn ? 'Menghubungkan...' : 'Sign in with Google'}
-            />
-          )}
-        </div>
+      <div className="border-b border-stone-200 pb-5">
+        <p className="text-xs font-semibold tracking-wider text-rose-900 uppercase">
+          Formulir Elektronik mE-Tamiu
+        </p>
+        <h3 className="mt-1 font-serif text-2xl font-semibold text-stone-900">
+          Pengajuan Jadwal Kunjungan DPRD
+        </h3>
+        <p className="mt-1.5 text-sm text-stone-600">
+          Lengkapi identitas pemohon, tujuan kunjungan, dan surat pengantar (jika ada) untuk diproses oleh Sekretariat DPRD Kabupaten Jembrana.
+        </p>
       </div>
 
       {submitError && (
@@ -757,7 +693,7 @@ export function GuestRegistrationForm({
                         Pilih berkas surat resmi (opsional untuk tamu perorangan)
                       </p>
                       <p className="text-xs text-stone-500">
-                        Format: .pdf, .jpg, .png (gambar dikompres otomatis agar tersimpan di database)
+                        Format yang didukung: .pdf, .jpg, .png (maksimal 5 MB per berkas)
                       </p>
                     </>
                   )}
@@ -802,9 +738,7 @@ export function GuestRegistrationForm({
 
       <div className="mt-8 flex flex-col items-start justify-between gap-4 border-t border-stone-200 pt-6 sm:flex-row sm:items-center">
         <p className="text-xs text-stone-500">
-          {currentUser
-            ? 'Permohonan akan langsung dikirim ke antrean verifikasi Sekretariat DPRD Kabupaten Jembrana.'
-            : 'Saat mengirim, Anda akan diminta masuk dengan akun Google agar status permohonan Anda terlindungi.'}
+          Dengan mengirim formulir ini, permohonan akan masuk ke antrean verifikasi Sekretariat DPRD Kabupaten Jembrana.
         </p>
         <button
           type="submit"

@@ -12,41 +12,26 @@ import {
   KeyRound,
   Lock,
   LogOut,
-  Plus,
   Printer,
   Search,
   ShieldCheck,
-  Trash2,
   UploadCloud,
-  UserPlus,
   Volume2,
   VolumeX,
   X,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
+import type { StaffAuthSession } from '../App';
 import { RUANGAN_OPTIONS } from '../data/dprdJembrana';
 import {
   ACCESS_ROLE_LABELS,
   canManageDriveArchive,
   canManagePins,
-  validatePinFormat,
   type AccessRole,
 } from '../utils/authRules';
-import { BOOTSTRAPPED_ADMIN_EMAIL } from '../utils/firebaseClient';
-import {
-  grantEmailRole,
-  listEmailRoleGrants,
-  revokeEmailRole,
-  saveAccessPinConfig,
-  saveVisitDriveArchiveInFirestore,
-  updateVisitStatusInFirestore,
-  type AccessPinConfigRecord,
-  type EmailRoleGrantRecord,
-} from '../utils/firestoreService';
 import {
   clearAccessToken,
   googleSignIn,
-  googleSignInBasic,
   initAuth,
   logoutGoogleDrive,
 } from '../utils/googleDriveAuth';
@@ -56,7 +41,7 @@ import {
   DRIVE_ROOT_FOLDER_NAME,
   DriveAuthExpiredError,
 } from '../utils/googleDriveService';
-import { hashPinClient, verifyPinClient } from '../utils/pinCrypto';
+import type { VisitStreamEvent } from '../utils/notificationHelpers';
 import {
   visitsToCsv,
   type VisitRecord,
@@ -68,18 +53,10 @@ import { StatusBadge } from './StatusBadge';
 
 interface SecretariatPanelViewProps {
   onOpenPass: (visit: VisitRecord) => void;
-  firebaseUser: User | null;
-  authReady: boolean;
-  staffRole: AccessRole | null;
-  resolvingRole: boolean;
-  visits: VisitRecord[];
-  stats: VisitStats;
-  loading: boolean;
-  pinConfig: AccessPinConfigRecord | null;
-  pinUnlocked: boolean;
-  onPinUnlocked: () => void;
-  onLockPin: () => void;
-  onRefreshPinConfig: () => Promise<void>;
+  staffAuth: StaffAuthSession | null;
+  onAuthenticated: (session: StaffAuthSession) => void;
+  onLock: () => void;
+  sessionNotice?: string;
   unreadNotifications?: VisitRecord[];
   onMarkNotificationsRead?: () => void;
   onDismissOneNotification?: (visitId: string) => void;
@@ -87,6 +64,17 @@ interface SecretariatPanelViewProps {
   onToggleSound?: () => void;
   desktopPermission?: NotificationPermission | 'unsupported';
   onRequestDesktopPermission?: () => void;
+  latestStreamEvent?: VisitStreamEvent | null;
+  onStatsLoaded?: (stats: VisitStats) => void;
+}
+
+interface AuthStatusResponse {
+  initialized: boolean;
+  hasAdminEnv: boolean;
+  hasAccessHolderEnv: boolean;
+  hasAccessHolderPin: boolean;
+  hasCustomAdminPin: boolean;
+  hasCustomAccessHolderPin: boolean;
 }
 
 const STATUS_TABS: Array<'Semua' | VisitStatus> = [
@@ -98,20 +86,23 @@ const STATUS_TABS: Array<'Semua' | VisitStatus> = [
   'Ditolak',
 ];
 
+const EMPTY_STATS: VisitStats = {
+  total: 0,
+  pending: 0,
+  approved: 0,
+  checkedIn: 0,
+  completed: 0,
+  rejected: 0,
+  todayCount: 0,
+  totalParticipants: 0,
+};
+
 export function SecretariatPanelView({
   onOpenPass,
-  firebaseUser,
-  authReady,
-  staffRole,
-  resolvingRole,
-  visits,
-  stats,
-  loading,
-  pinConfig,
-  pinUnlocked,
-  onPinUnlocked,
-  onLockPin,
-  onRefreshPinConfig,
+  staffAuth,
+  onAuthenticated,
+  onLock,
+  sessionNotice = '',
   unreadNotifications = [],
   onMarkNotificationsRead,
   onDismissOneNotification,
@@ -119,17 +110,26 @@ export function SecretariatPanelView({
   onToggleSound,
   desktopPermission = 'unsupported',
   onRequestDesktopPermission,
+  latestStreamEvent = null,
+  onStatsLoaded,
 }: SecretariatPanelViewProps) {
-  const [signingIn, setSigningIn] = useState(false);
+  const [authStatus, setAuthStatus] = useState<AuthStatusResponse | null>(null);
+  const [authStatusLoading, setAuthStatusLoading] = useState(true);
+
+  const [loginRole, setLoginRole] = useState<AccessRole>('admin');
+  const [loginPin, setLoginPin] = useState('');
+  const [showLoginPin, setShowLoginPin] = useState(false);
   const [loginError, setLoginError] = useState('');
+  const [loggingIn, setLoggingIn] = useState(false);
 
-  const [pinInput, setPinInput] = useState('');
-  const [showPinInput, setShowPinInput] = useState(false);
-  const [pinError, setPinError] = useState('');
-  const [pinChecking, setPinChecking] = useState(false);
+  const [setupAdminPin, setSetupAdminPin] = useState('');
+  const [setupHolderPin, setSetupHolderPin] = useState('');
+  const [showSetupAdminPin, setShowSetupAdminPin] = useState(false);
+  const [showSetupHolderPin, setShowSetupHolderPin] = useState(false);
+  const [setupError, setSetupError] = useState('');
+  const [settingUp, setSettingUp] = useState(false);
 
-  const [securityModalOpen, setSecurityModalOpen] = useState(false);
-  const [pinLockToggle, setPinLockToggle] = useState(false);
+  const [pinModalOpen, setPinModalOpen] = useState(false);
   const [newAdminPin, setNewAdminPin] = useState('');
   const [newHolderPin, setNewHolderPin] = useState('');
   const [showNewAdminPin, setShowNewAdminPin] = useState(false);
@@ -138,14 +138,9 @@ export function SecretariatPanelView({
   const [pinUpdateSuccess, setPinUpdateSuccess] = useState('');
   const [pinUpdating, setPinUpdating] = useState(false);
 
-  const [roleGrants, setRoleGrants] = useState<EmailRoleGrantRecord[]>([]);
-  const [grantsLoading, setGrantsLoading] = useState(false);
-  const [newGrantEmail, setNewGrantEmail] = useState('');
-  const [newGrantRole, setNewGrantRole] = useState<AccessRole>('admin');
-  const [newGrantLabel, setNewGrantLabel] = useState('');
-  const [grantSaving, setGrantSaving] = useState(false);
-  const [grantError, setGrantError] = useState('');
-
+  const [visits, setVisits] = useState<VisitRecord[]>([]);
+  const [stats, setStats] = useState<VisitStats>(EMPTY_STATS);
+  const [loading, setLoading] = useState(false);
   const [statusFilter, setStatusFilter] = useState<'Semua' | VisitStatus>('Semua');
   const [searchQuery, setSearchQuery] = useState('');
 
@@ -169,6 +164,25 @@ export function SecretariatPanelView({
   const [driveProgress, setDriveProgress] = useState<string>('');
   const [autoPromptedSyncSignature, setAutoPromptedSyncSignature] = useState<string>('');
 
+  const fetchAuthStatus = useCallback(async () => {
+    setAuthStatusLoading(true);
+    try {
+      const res = await fetch('/api/auth/status');
+      if (res.ok) {
+        const data = (await res.json()) as AuthStatusResponse;
+        setAuthStatus(data);
+      }
+    } catch {
+      // Abaikan jika gagal memuat status awal
+    } finally {
+      setAuthStatusLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void fetchAuthStatus();
+  }, [fetchAuthStatus]);
+
   useEffect(() => {
     const unsubscribe = initAuth(
       (user, token) => {
@@ -185,199 +199,150 @@ export function SecretariatPanelView({
     return () => unsubscribe();
   }, []);
 
-  const loadRoleGrants = useCallback(async () => {
-    if (staffRole !== 'admin') return;
-    setGrantsLoading(true);
-    setGrantError('');
+  const fetchVisits = useCallback(async () => {
+    if (!staffAuth?.token) return;
+    setLoading(true);
     try {
-      const list = await listEmailRoleGrants();
-      setRoleGrants(list);
-    } catch {
-      setGrantError('Gagal memuat daftar akun Google terdaftar.');
+      const params = new URLSearchParams();
+      if (statusFilter !== 'Semua') {
+        params.set('status', statusFilter);
+      }
+      if (searchQuery.trim()) {
+        params.set('q', searchQuery.trim());
+      }
+      const res = await fetch(`/api/visits?${params.toString()}`, {
+        headers: {
+          Authorization: `Bearer ${staffAuth.token}`,
+        },
+      });
+      if (res.status === 401 || res.status === 403) {
+        onLock();
+        return;
+      }
+      if (!res.ok) return;
+      const data = (await res.json()) as { visits: VisitRecord[]; stats: VisitStats };
+      setVisits(data.visits);
+      setStats(data.stats);
+      onStatsLoaded?.(data.stats);
     } finally {
-      setGrantsLoading(false);
+      setLoading(false);
     }
-  }, [staffRole]);
+  }, [staffAuth?.token, statusFilter, searchQuery, onLock, onStatsLoaded]);
 
-  const openSecurityModal = () => {
-    setPinUpdateError('');
-    setPinUpdateSuccess('');
-    setGrantError('');
-    setNewAdminPin('');
-    setNewHolderPin('');
-    setPinLockToggle(Boolean(pinConfig?.pinLockEnabled));
-    setSecurityModalOpen(true);
-    void loadRoleGrants();
+  useEffect(() => {
+    if (staffAuth?.token) {
+      void fetchVisits();
+    } else {
+      setVisits([]);
+      setStats(EMPTY_STATS);
+    }
+  }, [staffAuth?.token, fetchVisits]);
+
+  useEffect(() => {
+    if (!latestStreamEvent || !staffAuth) return;
+    if (latestStreamEvent.stats) {
+      setStats(latestStreamEvent.stats);
+      onStatsLoaded?.(latestStreamEvent.stats);
+    }
+    if (latestStreamEvent.type === 'visit:created' || latestStreamEvent.type === 'visit:updated') {
+      void fetchVisits();
+      if (latestStreamEvent.visit && selectedVisit && selectedVisit.id === latestStreamEvent.visit.id) {
+        setSelectedVisit(latestStreamEvent.visit);
+      }
+    }
+  }, [latestStreamEvent, staffAuth, fetchVisits, selectedVisit, onStatsLoaded]);
+
+  const handleSetupPins = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSetupError('');
+    setSettingUp(true);
+    try {
+      const res = await fetch('/api/auth/setup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          adminPin: setupAdminPin,
+          accessHolderPin: setupHolderPin,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setSetupError(data.error || 'Gagal mengaktifkan PIN akses.');
+        return;
+      }
+      setSetupAdminPin('');
+      setSetupHolderPin('');
+      await fetchAuthStatus();
+      onAuthenticated({ token: data.token, role: data.role });
+    } catch {
+      setSetupError('Terjadi kendala koneksi saat mengaktifkan PIN.');
+    } finally {
+      setSettingUp(false);
+    }
   };
 
-  const filteredVisits = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    return visits.filter((v) => {
-      if (statusFilter !== 'Semua' && v.status !== statusFilter) {
-        return false;
-      }
-      if (q) {
-        const hay = `${v.registrationNumber} ${v.instansi} ${v.penanggungJawab} ${v.unitTujuan} ${v.anggotaDitujuNama || ''} ${v.perihal}`.toLowerCase();
-        return hay.includes(q);
-      }
-      return true;
-    });
-  }, [visits, statusFilter, searchQuery]);
-
-  const handleStaffGoogleSignIn = async () => {
+  const handleLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
     setLoginError('');
-    setSigningIn(true);
+    setLoggingIn(true);
     try {
-      await googleSignInBasic();
-    } catch {
-      setLoginError('Gagal masuk dengan akun Google. Pastikan pop-up diizinkan.');
-    } finally {
-      setSigningIn(false);
-    }
-  };
-
-  const handleUnlockPin = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!staffRole || !pinConfig) return;
-    if (!pinInput.trim()) {
-      setPinError(`Masukkan PIN / Password ${ACCESS_ROLE_LABELS[staffRole]}.`);
-      return;
-    }
-
-    const storedHash =
-      staffRole === 'admin' ? pinConfig.adminPinHash : pinConfig.accessHolderPinHash;
-
-    if (!storedHash) {
-      onPinUnlocked();
-      return;
-    }
-
-    setPinError('');
-    setPinChecking(true);
-    try {
-      const ok = await verifyPinClient(pinInput.trim(), storedHash);
-      if (!ok) {
-        setPinError(`PIN / Password ${ACCESS_ROLE_LABELS[staffRole]} tidak sesuai.`);
+      const res = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          role: loginRole,
+          pin: loginPin,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setLoginError(data.error || 'PIN akses tidak sesuai.');
         return;
       }
-      setPinInput('');
-      onPinUnlocked();
-    } finally {
-      setPinChecking(false);
-    }
-  };
-
-  const handleResetPinViaGoogleReauth = async () => {
-    if (staffRole !== 'admin') return;
-    setPinError('');
-    setPinChecking(true);
-    try {
-      await googleSignInBasic();
-      onPinUnlocked();
-      openSecurityModal();
+      setLoginPin('');
+      onAuthenticated({ token: data.token, role: data.role });
     } catch {
-      setPinError('Verifikasi ulang akun Google Admin dibatalkan.');
+      setLoginError('Terjadi kendala koneksi saat memverifikasi PIN.');
     } finally {
-      setPinChecking(false);
+      setLoggingIn(false);
     }
   };
 
-  const handleSavePins = async (e: React.FormEvent) => {
+  const handleUpdatePins = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!firebaseUser || staffRole !== 'admin') return;
+    if (!staffAuth) return;
     setPinUpdateError('');
     setPinUpdateSuccess('');
-
-    const trimmedAdmin = newAdminPin.trim();
-    const trimmedHolder = newHolderPin.trim();
-
-    if (trimmedAdmin) {
-      const check = validatePinFormat(trimmedAdmin, 'PIN / Password Admin');
-      if (!check.valid) {
-        setPinUpdateError(check.error || 'PIN Admin tidak valid.');
-        return;
-      }
-    }
-    if (trimmedHolder) {
-      const check = validatePinFormat(trimmedHolder, 'PIN / Password Pemegang Akses');
-      if (!check.valid) {
-        setPinUpdateError(check.error || 'PIN Pemegang Akses tidak valid.');
-        return;
-      }
-    }
-    if (trimmedAdmin && trimmedHolder && trimmedAdmin === trimmedHolder) {
-      setPinUpdateError('PIN Admin dan PIN Pemegang Akses harus berbeda.');
-      return;
-    }
-
-    const hasAdminAfter = Boolean(trimmedAdmin || pinConfig?.adminPinHash);
-    if (pinLockToggle && !hasAdminAfter) {
-      setPinUpdateError('Tetapkan PIN Admin terlebih dahulu sebelum mengaktifkan Kunci PIN Layar.');
-      return;
-    }
-
     setPinUpdating(true);
     try {
-      const nextAdminHash = trimmedAdmin
-        ? await hashPinClient(trimmedAdmin)
-        : pinConfig?.adminPinHash;
-      const nextHolderHash = trimmedHolder
-        ? await hashPinClient(trimmedHolder)
-        : pinConfig?.accessHolderPinHash;
-
-      await saveAccessPinConfig(firebaseUser, {
-        adminPinHash: nextAdminHash,
-        accessHolderPinHash: nextHolderHash,
-        pinLockEnabled: pinLockToggle,
+      const res = await fetch('/api/auth/pins', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${staffAuth.token}`,
+        },
+        body: JSON.stringify({
+          adminPin: newAdminPin,
+          accessHolderPin: newHolderPin,
+        }),
       });
-
+      if (res.status === 401 || res.status === 403) {
+        onLock();
+        return;
+      }
+      const data = await res.json();
+      if (!res.ok) {
+        setPinUpdateError(data.error || 'Gagal memperbarui PIN akses.');
+        return;
+      }
       setNewAdminPin('');
       setNewHolderPin('');
-      await onRefreshPinConfig();
-      onPinUnlocked();
-      setPinUpdateSuccess(
-        'Pengaturan PIN tersimpan di Firestore dan langsung sinkron di URL Dev maupun Publish.'
-      );
-    } catch (err) {
-      setPinUpdateError(
-        err instanceof Error && !err.message.startsWith('{')
-          ? err.message
-          : 'Gagal menyimpan pengaturan PIN ke Firestore.'
-      );
+      setPinUpdateSuccess('PIN akses berhasil diperbarui.');
+      await fetchAuthStatus();
+    } catch {
+      setPinUpdateError('Terjadi kendala koneksi saat menyimpan PIN baru.');
     } finally {
       setPinUpdating(false);
-    }
-  };
-
-  const handleAddRoleGrant = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!firebaseUser || staffRole !== 'admin') return;
-    setGrantError('');
-    setGrantSaving(true);
-    try {
-      await grantEmailRole(firebaseUser, newGrantEmail, newGrantRole, newGrantLabel);
-      setNewGrantEmail('');
-      setNewGrantLabel('');
-      await loadRoleGrants();
-    } catch (err) {
-      setGrantError(
-        err instanceof Error && !err.message.startsWith('{')
-          ? err.message
-          : 'Gagal menambahkan akun Google berizin.'
-      );
-    } finally {
-      setGrantSaving(false);
-    }
-  };
-
-  const handleRevokeGrant = async (grant: EmailRoleGrantRecord) => {
-    if (staffRole !== 'admin') return;
-    setGrantError('');
-    try {
-      await revokeEmailRole(grant.email, grant.role);
-      await loadRoleGrants();
-    } catch {
-      setGrantError('Gagal menghapus izin email tersebut.');
     }
   };
 
@@ -390,31 +355,43 @@ export function SecretariatPanelView({
   };
 
   const handleStatusUpdate = async (nextStatus: VisitStatus) => {
-    if (!selectedVisit || !staffRole) return;
+    if (!selectedVisit || !staffAuth) return;
     setActionError('');
     setUpdating(true);
     try {
-      const updated = await updateVisitStatusInFirestore(selectedVisit, {
-        status: nextStatus,
-        ruangan: roomInput,
-        catatanSekretariat: notesInput,
-        petugasVerifikasi: officerInput,
-        isAdminOverride: staffRole === 'admin',
+      const res = await fetch(`/api/visits/${encodeURIComponent(selectedVisit.id)}/status`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${staffAuth.token}`,
+        },
+        body: JSON.stringify({
+          status: nextStatus,
+          ruangan: roomInput,
+          catatanSekretariat: notesInput,
+          petugasVerifikasi: officerInput,
+        }),
       });
-      setSelectedVisit(updated);
-    } catch (err) {
-      setActionError(
-        err instanceof Error && !err.message.startsWith('{')
-          ? err.message
-          : 'Gagal memperbarui status kunjungan di Firestore.'
-      );
+      if (res.status === 401 || res.status === 403) {
+        onLock();
+        return;
+      }
+      const data = await res.json();
+      if (!res.ok) {
+        setActionError(data.error || 'Gagal memperbarui status kunjungan.');
+        return;
+      }
+      setSelectedVisit(data.visit);
+      await fetchVisits();
+    } catch {
+      setActionError('Terjadi kendala koneksi saat memperbarui status.');
     } finally {
       setUpdating(false);
     }
   };
 
   const handleExportCsv = () => {
-    const csvContent = visitsToCsv(filteredVisits);
+    const csvContent = visitsToCsv(visits);
     const blob = new Blob([`\uFEFF${csvContent}`], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -451,7 +428,12 @@ export function SecretariatPanelView({
 
   const handleDisconnectGoogleDrive = async () => {
     setDriveMessage(null);
-    clearAccessToken();
+    try {
+      await logoutGoogleDrive();
+    } catch {
+      clearAccessToken();
+    }
+    setDriveUser(null);
     setDriveToken(null);
     setDriveNeedsAuth(true);
   };
@@ -470,7 +452,7 @@ export function SecretariatPanelView({
   };
 
   const executeConfirmedDriveArchive = async () => {
-    if (!driveConfirmVisits || driveConfirmVisits.length === 0 || !driveToken) {
+    if (!driveConfirmVisits || driveConfirmVisits.length === 0 || !driveToken || !staffAuth) {
       return;
     }
 
@@ -494,10 +476,26 @@ export function SecretariatPanelView({
           driveUser?.email || undefined
         );
 
-        const updatedVisit = await saveVisitDriveArchiveInFirestore(visit, archiveMeta);
+        const res = await fetch(`/api/visits/${encodeURIComponent(visit.id)}/drive-archive`, {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${staffAuth.token}`,
+          },
+          body: JSON.stringify(archiveMeta),
+        });
+
+        if (res.status === 401 || res.status === 403) {
+          onLock();
+          return;
+        }
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error || 'Gagal menyimpan metadata arsip Drive.');
+        }
         archivedCount += 1;
         if (selectedVisit && selectedVisit.id === visit.id) {
-          lastUpdatedVisit = updatedVisit;
+          lastUpdatedVisit = data.visit;
         }
       }
 
@@ -505,6 +503,7 @@ export function SecretariatPanelView({
         setSelectedVisit(lastUpdatedVisit);
       }
       setDriveConfirmVisits(null);
+      await fetchVisits();
       setDriveMessage({
         type: 'success',
         text:
@@ -538,14 +537,13 @@ export function SecretariatPanelView({
     }
   };
 
-  const isDriveAdmin = canManageDriveArchive(staffRole);
+  const isDriveAdmin = canManageDriveArchive(staffAuth?.role ?? null);
   const pendingSyncVisits = visits.filter((v) => v.pendingDriveSync);
   const unarchivedVisits = visits.filter((v) => !v.driveArchive || v.pendingDriveSync);
 
   useEffect(() => {
     if (
       !isDriveAdmin ||
-      !pinUnlocked ||
       !driveToken ||
       driveNeedsAuth ||
       driveUploading ||
@@ -564,7 +562,6 @@ export function SecretariatPanelView({
     }
   }, [
     isDriveAdmin,
-    pinUnlocked,
     driveToken,
     driveNeedsAuth,
     driveUploading,
@@ -573,23 +570,128 @@ export function SecretariatPanelView({
     autoPromptedSyncSignature,
   ]);
 
-  if (!authReady || resolvingRole) {
+  if (authStatusLoading) {
     return (
       <section className="mx-auto max-w-md px-4 py-16 sm:px-6">
         <div className="rounded-xl border border-stone-200 bg-white p-8 text-center">
           <Lock className="mx-auto h-7 w-7 text-rose-900" />
           <p className="mt-3 text-sm text-stone-600">
-            Memeriksa sesi autentikasi Google &amp; hak akses Firestore...
+            Memeriksa konfigurasi keamanan panel sekretariat...
           </p>
         </div>
       </section>
     );
   }
 
-  if (!firebaseUser) {
+  if (authStatus && !authStatus.initialized) {
     return (
       <section className="mx-auto max-w-md px-4 py-16 sm:px-6">
-        <div
+        <form
+          onSubmit={handleSetupPins}
+          className="rounded-xl border border-amber-200/80 bg-white/95 p-8 shadow-[0_8px_30px_rgba(180,120,40,0.06)]"
+          data-testid="secretariat-setup-form"
+        >
+          <div className="flex h-11 w-11 items-center justify-center rounded-lg border border-stone-200 bg-[#FAF8F4] text-rose-900">
+            <ShieldCheck className="h-5 w-5" />
+          </div>
+          <p className="mt-4 text-xs font-semibold tracking-wide text-rose-900">
+            Aktivasi Awal Keamanan Panel
+          </p>
+          <h1 className="mt-1 font-serif text-2xl font-semibold text-stone-900">
+            Tetapkan PIN Admin &amp; Pemegang Akses
+          </h1>
+          <p className="mt-2 text-sm leading-relaxed text-stone-600">
+            Buat PIN / Password untuk <strong>Admin</strong> (kendali penuh termasuk arsip Google Drive dan pengaturan PIN) dan <strong>Pemegang Akses</strong> (verifikasi tamu &amp; pos jaga).
+          </p>
+
+          <div className="mt-5 space-y-4">
+            <div>
+              <label
+                htmlFor="setupAdminPin"
+                className="block text-xs font-semibold text-stone-700"
+              >
+                PIN / Password Admin *
+              </label>
+              <div className="relative mt-1.5">
+                <input
+                  id="setupAdminPin"
+                  type={showSetupAdminPin ? 'text' : 'password'}
+                  autoComplete="off"
+                  required
+                  placeholder="Minimal 4 karakter tanpa spasi"
+                  value={setupAdminPin}
+                  onChange={(e) => setSetupAdminPin(e.target.value)}
+                  className="w-full rounded-lg border border-stone-300 bg-white py-2.5 pr-10 pl-3.5 font-mono text-sm text-stone-900 focus:border-rose-900 focus:outline-none focus:ring-2 focus:ring-rose-900/15"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowSetupAdminPin((prev) => !prev)}
+                  aria-label={showSetupAdminPin ? 'Sembunyikan PIN Admin' : 'Lihat PIN Admin'}
+                  className="absolute inset-y-0 right-0 flex items-center px-3 text-stone-500 hover:text-stone-800"
+                >
+                  {showSetupAdminPin ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <label
+                htmlFor="setupHolderPin"
+                className="block text-xs font-semibold text-stone-700"
+              >
+                PIN / Password Pemegang Akses *
+              </label>
+              <div className="relative mt-1.5">
+                <input
+                  id="setupHolderPin"
+                  type={showSetupHolderPin ? 'text' : 'password'}
+                  autoComplete="off"
+                  required
+                  placeholder="Harus berbeda dengan PIN Admin"
+                  value={setupHolderPin}
+                  onChange={(e) => setSetupHolderPin(e.target.value)}
+                  className="w-full rounded-lg border border-stone-300 bg-white py-2.5 pr-10 pl-3.5 font-mono text-sm text-stone-900 focus:border-rose-900 focus:outline-none focus:ring-2 focus:ring-rose-900/15"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowSetupHolderPin((prev) => !prev)}
+                  aria-label={
+                    showSetupHolderPin
+                      ? 'Sembunyikan PIN Pemegang Akses'
+                      : 'Lihat PIN Pemegang Akses'
+                  }
+                  className="absolute inset-y-0 right-0 flex items-center px-3 text-stone-500 hover:text-stone-800"
+                >
+                  {showSetupHolderPin ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {setupError && (
+            <p role="alert" className="mt-3 text-xs font-medium text-rose-700">
+              {setupError}
+            </p>
+          )}
+
+          <button
+            type="submit"
+            disabled={settingUp}
+            className="mt-6 inline-flex w-full items-center justify-center gap-2 rounded-lg bg-rose-900 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-rose-800 disabled:opacity-50"
+          >
+            <KeyRound className="h-4 w-4" />
+            <span>{settingUp ? 'Menyimpan...' : 'Aktifkan & Masuk sebagai Admin'}</span>
+          </button>
+        </form>
+      </section>
+    );
+  }
+
+  if (!staffAuth) {
+    return (
+      <section className="mx-auto max-w-md px-4 py-16 sm:px-6">
+        <form
+          onSubmit={handleLogin}
           className="rounded-xl border border-amber-200/80 bg-white/95 p-8 shadow-[0_8px_30px_rgba(180,120,40,0.06)]"
           data-testid="secretariat-login-form"
         >
@@ -603,145 +705,90 @@ export function SecretariatPanelView({
             Panel Verifikasi Sekretariat &amp; Pos Jaga
           </h1>
           <p className="mt-2 text-sm leading-relaxed text-stone-600">
-            Masuk menggunakan akun Google terdaftar (Admin atau Pemegang Akses Sekretariat DPRD Kabupaten Jembrana) untuk mengelola permohonan tamu secara sinkron di URL Dev maupun Publish.
+            Pilih peran petugas lalu masukkan PIN / Password akses untuk mengelola daftar tamu dan verifikasi kunjungan.
           </p>
 
-          {loginError && (
-            <p role="alert" className="mt-4 text-xs font-medium text-rose-700">
-              {loginError}
-            </p>
+          {sessionNotice && (
+            <div
+              role="status"
+              className="mt-4 rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950"
+            >
+              {sessionNotice}
+            </div>
           )}
 
-          <div className="mt-6 flex flex-col items-start gap-3">
-            <GoogleSignInButton
-              onClick={handleStaffGoogleSignIn}
-              disabled={signingIn}
-              label={signingIn ? 'Menghubungkan...' : 'Sign in with Google'}
-            />
-          </div>
-        </div>
-      </section>
-    );
-  }
-
-  if (!staffRole) {
-    return (
-      <section className="mx-auto max-w-md px-4 py-16 sm:px-6">
-        <div className="rounded-xl border border-rose-200 bg-white p-8 shadow-sm">
-          <div className="flex h-11 w-11 items-center justify-center rounded-lg border border-rose-200 bg-rose-50 text-rose-900">
-            <ShieldCheck className="h-5 w-5" />
-          </div>
-          <h1 className="mt-4 font-serif text-xl font-semibold text-stone-900">
-            Akun Google Belum Terdaftar sebagai Petugas
-          </h1>
-          <p className="mt-2 text-sm leading-relaxed text-stone-600">
-            Anda saat ini masuk sebagai{' '}
-            <strong className="font-mono text-stone-900">{firebaseUser.email}</strong>. Akun ini belum memiliki izin <strong>Admin</strong> atau <strong>Pemegang Akses</strong> di Firestore.
-          </p>
-          <p className="mt-2 text-xs leading-relaxed text-stone-500">
-            Silakan masuk dengan akun Admin utama (<span className="font-mono">{BOOTSTRAPPED_ADMIN_EMAIL}</span>) untuk mendaftarkan email petugas lain melalui menu <em>Kelola Akses &amp; PIN</em>.
-          </p>
-
-          <div className="mt-6 flex flex-wrap gap-2.5">
-            <GoogleSignInButton
-              onClick={handleStaffGoogleSignIn}
-              disabled={signingIn}
-              label="Ganti Akun Google"
-            />
+          <div className="mt-5 grid grid-cols-2 gap-2 rounded-lg bg-stone-100 p-1">
             <button
               type="button"
-              onClick={() => logoutGoogleDrive()}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-stone-300 bg-white px-4 py-2 text-xs font-semibold text-stone-700 hover:bg-stone-50"
+              onClick={() => {
+                setLoginRole('admin');
+                setLoginError('');
+              }}
+              className={`rounded-md px-3 py-2 text-xs font-semibold transition-colors ${
+                loginRole === 'admin'
+                  ? 'bg-white text-rose-900 shadow-xs'
+                  : 'text-stone-600 hover:text-stone-900'
+              }`}
             >
-              <LogOut className="h-3.5 w-3.5" />
-              <span>Keluar</span>
+              Admin
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setLoginRole('pemegang_akses');
+                setLoginError('');
+              }}
+              className={`rounded-md px-3 py-2 text-xs font-semibold transition-colors ${
+                loginRole === 'pemegang_akses'
+                  ? 'bg-white text-rose-900 shadow-xs'
+                  : 'text-stone-600 hover:text-stone-900'
+              }`}
+            >
+              Pemegang Akses
             </button>
           </div>
-        </div>
-      </section>
-    );
-  }
-
-  if (!pinUnlocked && pinConfig?.pinLockEnabled) {
-    return (
-      <section className="mx-auto max-w-md px-4 py-16 sm:px-6">
-        <form
-          onSubmit={handleUnlockPin}
-          className="rounded-xl border border-amber-200/80 bg-white/95 p-8 shadow-[0_8px_30px_rgba(180,120,40,0.06)]"
-        >
-          <div className="flex h-11 w-11 items-center justify-center rounded-lg border border-stone-200 bg-[#FAF8F4] text-rose-900">
-            <KeyRound className="h-5 w-5" />
-          </div>
-          <p className="mt-4 text-xs font-semibold tracking-wide text-rose-900">
-            Kunci Keamanan {ACCESS_ROLE_LABELS[staffRole]}
-          </p>
-          <h1 className="mt-1 font-serif text-2xl font-semibold text-stone-900">
-            Masukkan PIN / Password Akses
-          </h1>
-          <p className="mt-2 text-xs leading-relaxed text-stone-600">
-            Akun aktif: <span className="font-mono font-semibold text-stone-900">{firebaseUser.email}</span>
-          </p>
 
           <div className="mt-4">
             <label
-              htmlFor="unlockPinInput"
+              htmlFor="staffPinInput"
               className="block text-xs font-semibold text-stone-700"
             >
-              PIN / Password {ACCESS_ROLE_LABELS[staffRole]} *
+              PIN / Password {ACCESS_ROLE_LABELS[loginRole]} *
             </label>
             <div className="relative mt-1.5">
               <input
-                id="unlockPinInput"
-                type={showPinInput ? 'text' : 'password'}
+                id="staffPinInput"
+                type={showLoginPin ? 'text' : 'password'}
                 autoComplete="off"
-                placeholder="Masukkan PIN yang tersimpan di Firestore"
-                value={pinInput}
-                onChange={(e) => setPinInput(e.target.value)}
+                placeholder={`Masukkan PIN ${ACCESS_ROLE_LABELS[loginRole]}`}
+                value={loginPin}
+                onChange={(e) => setLoginPin(e.target.value)}
                 className="w-full rounded-lg border border-stone-300 bg-white py-2.5 pr-10 pl-3.5 font-mono text-sm text-stone-900 focus:border-rose-900 focus:outline-none focus:ring-2 focus:ring-rose-900/15"
               />
               <button
                 type="button"
-                onClick={() => setShowPinInput((prev) => !prev)}
-                aria-label={showPinInput ? 'Sembunyikan password' : 'Lihat password'}
+                onClick={() => setShowLoginPin((prev) => !prev)}
+                aria-label={showLoginPin ? 'Sembunyikan password' : 'Lihat password'}
                 className="absolute inset-y-0 right-0 flex items-center px-3 text-stone-500 hover:text-stone-800"
               >
-                {showPinInput ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                {showLoginPin ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
               </button>
             </div>
-            {pinError && (
+            {loginError && (
               <p role="alert" className="mt-1.5 text-xs font-medium text-rose-700">
-                {pinError}
+                {loginError}
               </p>
             )}
           </div>
 
           <button
             type="submit"
-            disabled={pinChecking}
+            disabled={loggingIn}
             className="mt-5 inline-flex w-full items-center justify-center gap-2 rounded-lg bg-rose-900 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-rose-800 disabled:opacity-50"
           >
             <KeyRound className="h-4 w-4" />
-            <span>{pinChecking ? 'Memeriksa...' : 'Buka Panel Sekretariat'}</span>
+            <span>{loggingIn ? 'Memeriksa...' : 'Buka Panel Sekretariat'}</span>
           </button>
-
-          <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-stone-200 pt-4 text-xs">
-            {staffRole === 'admin' && (
-              <button
-                type="button"
-                onClick={handleResetPinViaGoogleReauth}
-                className="font-semibold text-rose-900 hover:underline"
-              >
-                Lupa PIN? Reset via Google Admin
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => logoutGoogleDrive()}
-              className="text-stone-600 hover:text-stone-900"
-            >
-              Keluar Akun
-            </button>
-          </div>
         </form>
       </section>
     );
@@ -752,7 +799,7 @@ export function SecretariatPanelView({
       <div className="flex flex-col justify-between gap-4 border-b border-stone-200 pb-6 sm:flex-row sm:items-end">
         <div>
           <p className="text-xs font-semibold tracking-wide text-rose-900">
-            Sekretariat DPRD Kabupaten Jembrana · {ACCESS_ROLE_LABELS[staffRole]} ({firebaseUser.email})
+            Sekretariat DPRD Kabupaten Jembrana · Masuk sebagai {ACCESS_ROLE_LABELS[staffAuth.role]}
           </p>
           <h1 className="mt-1 font-serif text-3xl font-semibold text-stone-900">
             Rekapitulasi &amp; Verifikasi Buku Tamu
@@ -791,14 +838,20 @@ export function SecretariatPanelView({
               </span>
             </button>
           )}
-          {canManagePins(staffRole) && (
+          {canManagePins(staffAuth.role) && (
             <button
               type="button"
-              onClick={openSecurityModal}
+              onClick={() => {
+                setPinUpdateError('');
+                setPinUpdateSuccess('');
+                setNewAdminPin('');
+                setNewHolderPin('');
+                setPinModalOpen(true);
+              }}
               className="inline-flex items-center gap-2 rounded-lg border border-amber-300 bg-amber-50 px-4 py-2 text-xs font-semibold text-stone-900 transition-colors hover:bg-amber-100 whitespace-nowrap"
             >
-              <ShieldCheck className="h-3.5 w-3.5 text-rose-900" />
-              <span>Kelola Akses &amp; PIN</span>
+              <KeyRound className="h-3.5 w-3.5 text-rose-900" />
+              <span>Kelola PIN Akses</span>
             </button>
           )}
           <button
@@ -809,22 +862,13 @@ export function SecretariatPanelView({
             <Download className="h-3.5 w-3.5" />
             <span>Unduh Laporan CSV</span>
           </button>
-          {pinConfig?.pinLockEnabled && (
-            <button
-              type="button"
-              onClick={onLockPin}
-              className="rounded-lg border border-stone-200 bg-stone-100 px-3.5 py-2 text-xs font-medium text-stone-700 hover:bg-stone-200 whitespace-nowrap"
-            >
-              Kunci PIN
-            </button>
-          )}
           <button
             type="button"
-            onClick={() => logoutGoogleDrive()}
+            onClick={onLock}
             className="inline-flex items-center gap-1.5 rounded-lg border border-stone-200 bg-stone-100 px-3.5 py-2 text-xs font-medium text-stone-700 hover:bg-stone-200 whitespace-nowrap"
           >
             <LogOut className="h-3.5 w-3.5" />
-            <span>Keluar</span>
+            <span>Kunci Panel</span>
           </button>
         </div>
       </div>
@@ -921,9 +965,7 @@ export function SecretariatPanelView({
                   <span className="font-mono text-stone-800">
                     {DRIVE_ROOT_FOLDER_NAME} / YYYY-MM / Kode - Instansi
                   </span>{' '}
-                  untuk menyimpan ringkasan &amp; file lampiran surat. Pastikan email Drive yang dituju (mis.{' '}
-                  <span className="font-mono">sekwan.jembrana@gmail.com</span>) sudah ditambahkan di{' '}
-                  <em>Kelola Akses &amp; PIN</em> bila ingin langsung dipakai login.
+                  untuk menyimpan ringkasan &amp; file lampiran surat.
                 </p>
                 {driveUser && !driveNeedsAuth && (
                   <p className="mt-1 text-xs font-medium text-emerald-800">
@@ -1030,9 +1072,9 @@ export function SecretariatPanelView({
         <div className="mt-6 overflow-x-auto">
           {loading ? (
             <div className="py-12 text-center text-sm text-stone-500">
-              Memuat data buku tamu dari Firestore...
+              Memuat data buku tamu...
             </div>
-          ) : filteredVisits.length === 0 ? (
+          ) : visits.length === 0 ? (
             <div className="rounded-lg border border-stone-200 bg-[#FAF8F4] px-6 py-10 text-center text-sm text-stone-600">
               Belum ada data kunjungan pada filter status ini.
             </div>
@@ -1049,7 +1091,7 @@ export function SecretariatPanelView({
                 </tr>
               </thead>
               <tbody className="divide-y divide-stone-100">
-                {filteredVisits.map((visit) => (
+                {visits.map((visit) => (
                   <tr key={visit.id} className="transition-colors hover:bg-[#FAF8F4]">
                     <td className="py-3.5 pr-4 whitespace-nowrap">
                       <p className="font-mono text-xs font-semibold text-rose-900 tabular-nums">
@@ -1407,265 +1449,152 @@ export function SecretariatPanelView({
         </div>
       )}
 
-      {/* Modal Kelola Akses Google & PIN (Khusus Admin, Tersinkron Firestore) */}
-      {securityModalOpen && canManagePins(staffRole) && (
+      {/* Modal Kelola PIN Akses (Khusus Admin) */}
+      {pinModalOpen && canManagePins(staffAuth.role) && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/60 p-4 backdrop-blur-[2px]"
           role="dialog"
           aria-modal="true"
           aria-labelledby="pin-manager-title"
         >
-          <div className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-xl border border-stone-200 bg-white shadow-xl">
+          <div className="w-full max-w-md rounded-xl border border-stone-200 bg-white shadow-xl">
             <div className="flex items-center justify-between border-b border-stone-200 bg-stone-50 px-6 py-4">
               <div>
                 <p className="text-xs font-semibold text-rose-900">
-                  Pengaturan Keamanan Firestore (Dev &amp; Publish Sinkron)
+                  Pengaturan Keamanan Panel
                 </p>
                 <h2 id="pin-manager-title" className="text-lg font-semibold text-stone-900">
-                  Kelola Akun Petugas &amp; PIN Akses
+                  Kelola PIN / Password Akses
                 </h2>
               </div>
               <button
                 type="button"
-                onClick={() => setSecurityModalOpen(false)}
-                aria-label="Tutup pengaturan akses"
+                onClick={() => setPinModalOpen(false)}
+                aria-label="Tutup pengaturan PIN"
                 className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-stone-200 bg-white text-stone-600 hover:bg-stone-100"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
 
-            <div className="space-y-6 p-6">
-              {/* Section 1: Akun Google Petugas */}
-              <div className="space-y-3">
-                <div className="flex items-center gap-2">
-                  <UserPlus className="h-4 w-4 text-rose-900" />
-                  <h3 className="text-sm font-semibold text-stone-900">
-                    Daftar Email Google Berizin
-                  </h3>
-                </div>
-                <p className="text-xs leading-relaxed text-stone-600">
-                  Tambahkan akun Google lain (misalnya <span className="font-mono">sekwan.jembrana@gmail.com</span> sebagai Admin atau akun petugas Pos Jaga sebagai Pemegang Akses) agar dapat mengakses panel ini di URL Dev maupun Publish.
-                </p>
+            <form onSubmit={handleUpdatePins} className="space-y-4 p-6">
+              <p className="text-xs leading-relaxed text-stone-600">
+                Isi kolom PIN baru (4–32 karakter tanpa spasi) untuk memperbarui akses{' '}
+                <strong>Admin</strong> atau <strong>Pemegang Akses</strong>. Kosongkan kolom yang tidak ingin diubah.
+              </p>
 
-                <div className="rounded-lg border border-stone-200 bg-[#FAF8F4] p-3 text-xs space-y-2">
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <p className="font-mono font-semibold text-stone-900">
-                        {BOOTSTRAPPED_ADMIN_EMAIL}
-                      </p>
-                      <p className="text-[11px] text-stone-500">Admin Utama Permanen</p>
-                    </div>
-                    <span className="rounded bg-rose-900 px-2 py-0.5 text-[10px] font-semibold text-white">
-                      Admin
+              {authStatus && (
+                <div className="rounded-lg border border-stone-200 bg-[#FAF8F4] px-3.5 py-2.5 text-[11px] text-stone-700 space-y-1">
+                  <p>
+                    • Admin:{' '}
+                    <span className="font-semibold text-stone-900">
+                      {authStatus.hasCustomAdminPin ? 'Menggunakan PIN tersimpan' : 'Aktif'}
                     </span>
-                  </div>
-
-                  {grantsLoading ? (
-                    <p className="text-[11px] text-stone-500">Memuat daftar akun...</p>
-                  ) : (
-                    roleGrants.map((grant) => (
-                      <div
-                        key={`${grant.role}-${grant.email}`}
-                        className="flex items-center justify-between border-t border-stone-200 pt-2"
-                      >
-                        <div>
-                          <p className="font-mono font-semibold text-stone-900">
-                            {grant.email}
-                          </p>
-                          <p className="text-[11px] text-stone-500">{grant.label}</p>
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <span
-                            className={`rounded px-2 py-0.5 text-[10px] font-semibold ${
-                              grant.role === 'admin'
-                                ? 'bg-rose-900 text-white'
-                                : 'bg-amber-200 text-stone-900'
-                            }`}
-                          >
-                            {ACCESS_ROLE_LABELS[grant.role]}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => handleRevokeGrant(grant)}
-                            aria-label={`Hapus izin ${grant.email}`}
-                            className="rounded p-1 text-stone-500 hover:bg-rose-100 hover:text-rose-900"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-                      </div>
-                    ))
-                  )}
-                </div>
-
-                <form onSubmit={handleAddRoleGrant} className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                  <input
-                    type="email"
-                    required
-                    placeholder="sekwan.jembrana@gmail.com"
-                    value={newGrantEmail}
-                    onChange={(e) => setNewGrantEmail(e.target.value)}
-                    className="rounded-lg border border-stone-300 bg-white px-3 py-2 text-xs text-stone-900 focus:border-rose-900 focus:outline-none"
-                  />
-                  <select
-                    value={newGrantRole}
-                    onChange={(e) => setNewGrantRole(e.target.value as AccessRole)}
-                    className="rounded-lg border border-stone-300 bg-white px-3 py-2 text-xs text-stone-900 focus:border-rose-900 focus:outline-none"
-                  >
-                    <option value="admin">Admin (Penuh + Google Drive)</option>
-                    <option value="pemegang_akses">Pemegang Akses (Verifikasi &amp; Pos Jaga)</option>
-                  </select>
-                  <input
-                    type="text"
-                    placeholder="Keterangan jabatan (mis. Sekwan DPRD)"
-                    value={newGrantLabel}
-                    onChange={(e) => setNewGrantLabel(e.target.value)}
-                    className="rounded-lg border border-stone-300 bg-white px-3 py-2 text-xs text-stone-900 focus:border-rose-900 focus:outline-none"
-                  />
-                  <button
-                    type="submit"
-                    disabled={grantSaving}
-                    className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-stone-900 px-3 py-2 text-xs font-semibold text-white hover:bg-stone-800 disabled:opacity-50"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    <span>{grantSaving ? 'Menambahkan...' : 'Tambah Akun Berizin'}</span>
-                  </button>
-                </form>
-
-                {grantError && (
-                  <p role="alert" className="text-xs font-medium text-rose-700">
-                    {grantError}
                   </p>
-                )}
-              </div>
-
-              {/* Section 2: PIN / Password Kunci Layar */}
-              <form onSubmit={handleSavePins} className="space-y-4 border-t border-stone-200 pt-5">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <KeyRound className="h-4 w-4 text-rose-900" />
-                    <h3 className="text-sm font-semibold text-stone-900">
-                      PIN / Password Kunci Layar
-                    </h3>
-                  </div>
-                  <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-stone-800">
-                    <input
-                      type="checkbox"
-                      checked={pinLockToggle}
-                      onChange={(e) => setPinLockToggle(e.target.checked)}
-                      className="h-4 w-4 rounded border-stone-300 text-rose-900 focus:ring-rose-900"
-                    />
-                    <span>Aktifkan Kunci PIN</span>
-                  </label>
+                  <p>
+                    • Pemegang Akses:{' '}
+                    <span className="font-semibold text-stone-900">
+                      {authStatus.hasCustomAccessHolderPin ? 'Menggunakan PIN tersimpan' : authStatus.hasAccessHolderPin ? 'Aktif' : 'Belum diatur'}
+                    </span>
+                  </p>
                 </div>
+              )}
 
-                <p className="text-xs leading-relaxed text-stone-600">
-                  Isi PIN/Password baru (4–32 karakter tanpa spasi) untuk Admin atau Pemegang Akses. Perubahan disimpan ke Firestore sehingga langsung berlaku di URL Dev dan Publish.
-                </p>
-
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <div>
-                    <label
-                      htmlFor="newAdminPin"
-                      className="block text-xs font-semibold text-stone-700"
-                    >
-                      PIN / Password Admin Baru
-                    </label>
-                    <div className="relative mt-1.5">
-                      <input
-                        id="newAdminPin"
-                        type={showNewAdminPin ? 'text' : 'password'}
-                        autoComplete="off"
-                        placeholder="Minimal 4 karakter"
-                        value={newAdminPin}
-                        onChange={(e) => setNewAdminPin(e.target.value)}
-                        className="w-full rounded-lg border border-stone-300 bg-white py-2 pr-10 pl-3 font-mono text-xs text-stone-900 focus:border-rose-900 focus:outline-none"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowNewAdminPin((prev) => !prev)}
-                        aria-label={showNewAdminPin ? 'Sembunyikan PIN Admin' : 'Lihat PIN Admin'}
-                        className="absolute inset-y-0 right-0 flex items-center px-2.5 text-stone-500 hover:text-stone-800"
-                      >
-                        {showNewAdminPin ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                      </button>
-                    </div>
-                  </div>
-
-                  <div>
-                    <label
-                      htmlFor="newHolderPin"
-                      className="block text-xs font-semibold text-stone-700"
-                    >
-                      PIN / Password Pemegang Akses Baru
-                    </label>
-                    <div className="relative mt-1.5">
-                      <input
-                        id="newHolderPin"
-                        type={showNewHolderPin ? 'text' : 'password'}
-                        autoComplete="off"
-                        placeholder="Minimal 4 karakter"
-                        value={newHolderPin}
-                        onChange={(e) => setNewHolderPin(e.target.value)}
-                        className="w-full rounded-lg border border-stone-300 bg-white py-2 pr-10 pl-3 font-mono text-xs text-stone-900 focus:border-rose-900 focus:outline-none"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowNewHolderPin((prev) => !prev)}
-                        aria-label={
-                          showNewHolderPin
-                            ? 'Sembunyikan PIN Pemegang Akses'
-                            : 'Lihat PIN Pemegang Akses'
-                        }
-                        className="absolute inset-y-0 right-0 flex items-center px-2.5 text-stone-500 hover:text-stone-800"
-                      >
-                        {showNewHolderPin ? (
-                          <EyeOff className="h-4 w-4" />
-                        ) : (
-                          <Eye className="h-4 w-4" />
-                        )}
-                      </button>
-                    </div>
-                  </div>
-                </div>
-
-                {pinUpdateError && (
-                  <div
-                    role="alert"
-                    className="rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs text-rose-900"
-                  >
-                    {pinUpdateError}
-                  </div>
-                )}
-
-                {pinUpdateSuccess && (
-                  <div
-                    role="status"
-                    className="rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs text-emerald-900"
-                  >
-                    {pinUpdateSuccess}
-                  </div>
-                )}
-
-                <div className="flex items-center justify-end gap-2 border-t border-stone-200 pt-4">
+              <div>
+                <label
+                  htmlFor="newAdminPin"
+                  className="block text-xs font-semibold text-stone-700"
+                >
+                  PIN / Password Admin Baru
+                </label>
+                <div className="relative mt-1.5">
+                  <input
+                    id="newAdminPin"
+                    type={showNewAdminPin ? 'text' : 'password'}
+                    autoComplete="off"
+                    placeholder="Minimal 4 karakter"
+                    value={newAdminPin}
+                    onChange={(e) => setNewAdminPin(e.target.value)}
+                    className="w-full rounded-lg border border-stone-300 bg-white py-2 pr-10 pl-3 font-mono text-xs text-stone-900 focus:border-rose-900 focus:outline-none"
+                  />
                   <button
                     type="button"
-                    onClick={() => setSecurityModalOpen(false)}
-                    className="rounded-lg border border-stone-300 bg-white px-4 py-2 text-xs font-semibold text-stone-700 hover:bg-stone-50"
+                    onClick={() => setShowNewAdminPin((prev) => !prev)}
+                    aria-label={showNewAdminPin ? 'Sembunyikan PIN Admin' : 'Lihat PIN Admin'}
+                    className="absolute inset-y-0 right-0 flex items-center px-2.5 text-stone-500 hover:text-stone-800"
                   >
-                    Tutup
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={pinUpdating}
-                    className="rounded-lg bg-rose-900 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-800 disabled:opacity-50"
-                  >
-                    {pinUpdating ? 'Menyimpan...' : 'Simpan Pengaturan PIN'}
+                    {showNewAdminPin ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                   </button>
                 </div>
-              </form>
-            </div>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="newHolderPin"
+                  className="block text-xs font-semibold text-stone-700"
+                >
+                  PIN / Password Pemegang Akses Baru
+                </label>
+                <div className="relative mt-1.5">
+                  <input
+                    id="newHolderPin"
+                    type={showNewHolderPin ? 'text' : 'password'}
+                    autoComplete="off"
+                    placeholder="Minimal 4 karakter"
+                    value={newHolderPin}
+                    onChange={(e) => setNewHolderPin(e.target.value)}
+                    className="w-full rounded-lg border border-stone-300 bg-white py-2 pr-10 pl-3 font-mono text-xs text-stone-900 focus:border-rose-900 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowNewHolderPin((prev) => !prev)}
+                    aria-label={
+                      showNewHolderPin
+                        ? 'Sembunyikan PIN Pemegang Akses'
+                        : 'Lihat PIN Pemegang Akses'
+                    }
+                    className="absolute inset-y-0 right-0 flex items-center px-2.5 text-stone-500 hover:text-stone-800"
+                  >
+                    {showNewHolderPin ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                </div>
+              </div>
+
+              {pinUpdateError && (
+                <div
+                  role="alert"
+                  className="rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs text-rose-900"
+                >
+                  {pinUpdateError}
+                </div>
+              )}
+
+              {pinUpdateSuccess && (
+                <div
+                  role="status"
+                  className="rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs text-emerald-900"
+                >
+                  {pinUpdateSuccess}
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2 border-t border-stone-200 pt-4">
+                <button
+                  type="button"
+                  onClick={() => setPinModalOpen(false)}
+                  className="rounded-lg border border-stone-300 bg-white px-4 py-2 text-xs font-semibold text-stone-700 hover:bg-stone-50"
+                >
+                  Tutup
+                </button>
+                <button
+                  type="submit"
+                  disabled={pinUpdating}
+                  className="rounded-lg bg-rose-900 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-800 disabled:opacity-50"
+                >
+                  {pinUpdating ? 'Menyimpan...' : 'Simpan PIN Baru'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

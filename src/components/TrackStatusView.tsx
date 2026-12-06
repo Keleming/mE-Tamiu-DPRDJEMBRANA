@@ -1,29 +1,15 @@
-import type { User } from 'firebase/auth';
 import {
   Calendar,
   CheckCircle2,
   Clock,
   FileText,
-  Lock,
-  LogOut,
   MapPin,
   Printer,
   Search,
   UserCheck,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import {
-  resolveStaffAccess,
-  subscribeGuestVisits,
-  subscribeStaffVisits,
-} from '../utils/firestoreService';
-import {
-  googleSignInBasic,
-  logoutGoogleDrive,
-  subscribeFirebaseUser,
-} from '../utils/googleDriveAuth';
-import { matchesTrackLookup, type VisitRecord } from '../utils/visitRules';
-import { GoogleSignInButton } from './GoogleSignInButton';
+import type { VisitRecord } from '../utils/visitRules';
 import { StatusBadge } from './StatusBadge';
 
 interface TrackStatusViewProps {
@@ -37,129 +23,50 @@ export function TrackStatusView({
   initialPhone = '',
   onOpenPass,
 }: TrackStatusViewProps) {
-  const [currentUser, setCurrentUser] = useState<User | null>(null);
-  const [authReady, setAuthReady] = useState(false);
-  const [signingIn, setSigningIn] = useState(false);
-  const [availableVisits, setAvailableVisits] = useState<VisitRecord[]>([]);
-  const [loadingVisits, setLoadingVisits] = useState(false);
-
   const [regNumber, setRegNumber] = useState(initialRegNumber);
   const [phone, setPhone] = useState(initialPhone);
+  const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [visit, setVisit] = useState<VisitRecord | null>(null);
 
-  useEffect(() => {
-    const unsubscribe = subscribeFirebaseUser((user) => {
-      setCurrentUser(user);
-      setAuthReady(true);
-    });
-    return unsubscribe;
-  }, []);
-
-  useEffect(() => {
-    if (!authReady || !currentUser) {
-      setAvailableVisits([]);
-      return;
-    }
-
-    let active = true;
-    let unsubscribeSnapshot: (() => void) | null = null;
-    setLoadingVisits(true);
-
-    resolveStaffAccess(currentUser)
-      .then((role) => {
-        if (!active) return;
-        if (role) {
-          unsubscribeSnapshot = subscribeStaffVisits(
-            (list) => {
-              setAvailableVisits(list);
-              setLoadingVisits(false);
-            },
-            () => {
-              setLoadingVisits(false);
-              setError('Gagal memuat data kunjungan dari Firestore.');
-            }
-          );
-        } else {
-          unsubscribeSnapshot = subscribeGuestVisits(
-            currentUser.uid,
-            (list) => {
-              setAvailableVisits(list);
-              setLoadingVisits(false);
-            },
-            () => {
-              setLoadingVisits(false);
-              setError('Gagal memuat riwayat permohonan dari Firestore.');
-            }
-          );
-        }
-      })
-      .catch(() => {
-        if (active) {
-          setLoadingVisits(false);
-        }
+  const performLookup = async (targetReg: string, targetPhone: string) => {
+    setError('');
+    setLoading(true);
+    try {
+      const params = new URLSearchParams({
+        reg: targetReg.trim(),
+        phone: targetPhone.trim(),
       });
-
-    return () => {
-      active = false;
-      if (unsubscribeSnapshot) unsubscribeSnapshot();
-    };
-  }, [authReady, currentUser]);
+      const res = await fetch(`/api/visits/track?${params.toString()}`);
+      const data = await res.json();
+      if (!res.ok) {
+        setVisit(null);
+        setError(data.error || 'Data permohonan tidak ditemukan.');
+        return;
+      }
+      setVisit(data.visit);
+    } catch {
+      setError('Gagal menghubungi layanan pelacakan status.');
+    } finally {
+      setLoading(false);
+    }
+  };
 
   useEffect(() => {
     if (initialRegNumber && initialPhone) {
       setRegNumber(initialRegNumber);
       setPhone(initialPhone);
-      const found = availableVisits.find((v) =>
-        matchesTrackLookup(v, initialRegNumber, initialPhone)
-      );
-      if (found) {
-        setVisit(found);
-        setError('');
-      }
+      performLookup(initialRegNumber, initialPhone);
     }
-  }, [initialRegNumber, initialPhone, availableVisits]);
-
-  useEffect(() => {
-    if (visit) {
-      const updated = availableVisits.find((v) => v.id === visit.id);
-      if (updated) {
-        setVisit(updated);
-      }
-    }
-  }, [availableVisits, visit]);
-
-  const handleGoogleSignIn = async () => {
-    setError('');
-    setSigningIn(true);
-    try {
-      await googleSignInBasic();
-    } catch {
-      setError('Gagal masuk dengan akun Google. Pastikan pop-up diizinkan.');
-    } finally {
-      setSigningIn(false);
-    }
-  };
+  }, [initialRegNumber, initialPhone]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    setError('');
     if (!regNumber.trim() || !phone.trim()) {
       setError('Masukkan Nomor Registrasi dan Nomor Telepon / WhatsApp yang didaftarkan.');
       return;
     }
-
-    const found = availableVisits.find((v) =>
-      matchesTrackLookup(v, regNumber, phone)
-    );
-    if (!found) {
-      setVisit(null);
-      setError(
-        'Data kunjungan tidak ditemukan pada akun Google ini. Periksa kembali Nomor Registrasi, Nomor Telepon, atau akun Google yang digunakan saat mendaftar.'
-      );
-      return;
-    }
-    setVisit(found);
+    performLookup(regNumber, phone);
   };
 
   const timelineSteps = visit
@@ -198,147 +105,68 @@ export function TrackStatusView({
 
   return (
     <section className="mx-auto max-w-5xl px-4 py-10 sm:px-6 lg:px-8">
-      <div className="flex flex-col justify-between gap-4 border-b border-stone-200 pb-6 sm:flex-row sm:items-end">
-        <div>
-          <p className="text-xs font-semibold tracking-wide text-rose-900">
-            Pelacakan Permohonan Kunjungan
-          </p>
-          <h1 className="mt-1 font-serif text-3xl font-semibold text-stone-900 sm:text-4xl">
-            Cek Status &amp; Cetak Bukti Kunjungan
-          </h1>
-          <p className="mt-2 max-w-2xl text-sm leading-relaxed text-stone-600">
-            Pantau persetujuan Sekretariat DPRD Kabupaten Jembrana secara langsung dan cetak bukti kunjungan untuk Pos Jaga.
-          </p>
-        </div>
-
-        {currentUser && (
-          <div className="flex items-center gap-2 rounded-lg border border-stone-200 bg-white px-3 py-2 text-xs text-stone-700 shrink-0">
-            <span className="font-mono">{currentUser.email}</span>
-            <button
-              type="button"
-              onClick={() => logoutGoogleDrive()}
-              title="Keluar akun Google"
-              className="rounded border border-stone-200 p-1 text-stone-500 hover:bg-stone-100 hover:text-stone-900"
-            >
-              <LogOut className="h-3.5 w-3.5" />
-            </button>
-          </div>
-        )}
+      <div className="border-b border-stone-200 pb-6">
+        <p className="text-xs font-semibold tracking-wide text-rose-900">
+          Pelacakan Permohonan Kunjungan
+        </p>
+        <h1 className="mt-1 font-serif text-3xl font-semibold text-stone-900 sm:text-4xl">
+          Cek Status &amp; Cetak Bukti Kunjungan
+        </h1>
+        <p className="mt-2 max-w-2xl text-sm leading-relaxed text-stone-600">
+          Masukkan Nomor Registrasi dan Nomor Telepon/WhatsApp penanggung jawab untuk memeriksa persetujuan Sekretariat DPRD Kabupaten Jembrana serta mencetak bukti kunjungan untuk Pos Jaga.
+        </p>
       </div>
 
-      {!currentUser ? (
-        <div className="mt-8 rounded-xl border border-amber-200/80 bg-white p-8 text-center shadow-xs">
-          <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-lg border border-stone-200 bg-[#FAF8F4] text-rose-900">
-            <Lock className="h-5 w-5" />
-          </div>
-          <h2 className="mt-4 font-serif text-xl font-semibold text-stone-900">
-            Masuk untuk Memeriksa Status Kunjungan
-          </h2>
-          <p className="mx-auto mt-2 max-w-md text-sm text-stone-600">
-            Demi keamanan data pribadi tamu, masuk menggunakan akun Google yang sama saat mengajukan permohonan kunjungan.
-          </p>
-          <div className="mt-5 flex justify-center">
-            <GoogleSignInButton
-              onClick={handleGoogleSignIn}
-              disabled={signingIn}
-              label={signingIn ? 'Menghubungkan...' : 'Sign in with Google'}
+      <form
+        onSubmit={handleSubmit}
+        className="mt-8 rounded-xl border border-stone-200 bg-white p-6"
+        data-testid="track-status-form"
+      >
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-[1fr_1fr_auto] lg:items-end">
+          <div>
+            <label
+              htmlFor="trackRegNumber"
+              className="block text-xs font-semibold text-stone-700"
+            >
+              Nomor Registrasi *
+            </label>
+            <input
+              id="trackRegNumber"
+              type="text"
+              placeholder="Masukkan nomor registrasi"
+              value={regNumber}
+              onChange={(e) => setRegNumber(e.target.value)}
+              className="mt-1.5 w-full rounded-lg border border-stone-300 bg-white px-3.5 py-2.5 font-mono text-sm text-stone-900 uppercase placeholder:normal-case placeholder:text-stone-400 focus:border-rose-900 focus:outline-none focus:ring-2 focus:ring-rose-900/15"
             />
           </div>
-        </div>
-      ) : (
-        <>
-          <form
-            onSubmit={handleSubmit}
-            className="mt-8 rounded-xl border border-stone-200 bg-white p-6"
-            data-testid="track-status-form"
+
+          <div>
+            <label
+              htmlFor="trackPhone"
+              className="block text-xs font-semibold text-stone-700"
+            >
+              Nomor Telepon / WhatsApp *
+            </label>
+            <input
+              id="trackPhone"
+              type="tel"
+              placeholder="08xxxxxxxxxx"
+              value={phone}
+              onChange={(e) => setPhone(e.target.value)}
+              className="mt-1.5 w-full rounded-lg border border-stone-300 bg-white px-3.5 py-2.5 font-mono text-sm text-stone-900 placeholder:text-stone-400 focus:border-rose-900 focus:outline-none focus:ring-2 focus:ring-rose-900/15"
+            />
+          </div>
+
+          <button
+            type="submit"
+            disabled={loading}
+            className="inline-flex h-[42px] items-center justify-center gap-2 rounded-lg bg-rose-900 px-6 text-sm font-semibold text-white transition-colors hover:bg-rose-800 disabled:opacity-60 whitespace-nowrap shrink-0"
           >
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-[1fr_1fr_auto] lg:items-end">
-              <div>
-                <label
-                  htmlFor="trackRegNumber"
-                  className="block text-xs font-semibold text-stone-700"
-                >
-                  Nomor Registrasi *
-                </label>
-                <input
-                  id="trackRegNumber"
-                  type="text"
-                  placeholder="Masukkan nomor registrasi"
-                  value={regNumber}
-                  onChange={(e) => setRegNumber(e.target.value)}
-                  className="mt-1.5 w-full rounded-lg border border-stone-300 bg-white px-3.5 py-2.5 font-mono text-sm text-stone-900 uppercase placeholder:normal-case placeholder:text-stone-400 focus:border-rose-900 focus:outline-none focus:ring-2 focus:ring-rose-900/15"
-                />
-              </div>
-
-              <div>
-                <label
-                  htmlFor="trackPhone"
-                  className="block text-xs font-semibold text-stone-700"
-                >
-                  Nomor Telepon / WhatsApp *
-                </label>
-                <input
-                  id="trackPhone"
-                  type="tel"
-                  placeholder="08xxxxxxxxxx"
-                  value={phone}
-                  onChange={(e) => setPhone(e.target.value)}
-                  className="mt-1.5 w-full rounded-lg border border-stone-300 bg-white px-3.5 py-2.5 font-mono text-sm text-stone-900 placeholder:text-stone-400 focus:border-rose-900 focus:outline-none focus:ring-2 focus:ring-rose-900/15"
-                />
-              </div>
-
-              <button
-                type="submit"
-                disabled={loadingVisits}
-                className="inline-flex h-[42px] items-center justify-center gap-2 rounded-lg bg-rose-900 px-6 text-sm font-semibold text-white transition-colors hover:bg-rose-800 disabled:opacity-60 whitespace-nowrap shrink-0"
-              >
-                <Search className="h-4 w-4" />
-                <span>{loadingVisits ? 'Memuat...' : 'Periksa Status'}</span>
-              </button>
-            </div>
-          </form>
-
-          {availableVisits.length > 0 && (
-            <div className="mt-6 rounded-xl border border-stone-200 bg-white p-5">
-              <p className="text-xs font-semibold text-stone-700">
-                Permohonan Terkait Akun Anda ({availableVisits.length})
-              </p>
-              <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                {availableVisits.slice(0, 6).map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => {
-                      setRegNumber(item.registrationNumber);
-                      setPhone(item.noHp);
-                      setVisit(item);
-                      setError('');
-                    }}
-                    className={`flex items-center justify-between rounded-lg border p-3 text-left transition-colors ${
-                      visit?.id === item.id
-                        ? 'border-rose-900 bg-rose-50/50'
-                        : 'border-stone-200 bg-[#FAF8F4] hover:border-stone-300'
-                    }`}
-                  >
-                    <div className="min-w-0 pr-2">
-                      <p className="font-mono text-xs font-bold text-rose-900">
-                        {item.registrationNumber}
-                      </p>
-                      <p className="truncate text-xs font-medium text-stone-800">
-                        {item.instansi}
-                      </p>
-                      <p className="font-mono text-[11px] text-stone-500">
-                        {item.tanggalKunjungan} · {item.jamKunjungan} WITA
-                      </p>
-                    </div>
-                    <StatusBadge status={item.status} />
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-        </>
-      )}
+            <Search className="h-4 w-4" />
+            <span>{loading ? 'Mencari...' : 'Periksa Status'}</span>
+          </button>
+        </div>
+      </form>
 
       {error && (
         <div
